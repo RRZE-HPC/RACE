@@ -204,8 +204,12 @@ void gs(densemat *b, sparsemat *mat, densemat *x, bool rev) {
           (!rev) ? mat->colorPtr[color + 1] : mat->colorPtr[color] - 1;
       int incPart = (!rev) ? 1 : -1;
 
+      // 2026-12-28 DL: Rewritten so gcc builds compile. Before:
+      // for (int part = startPart; part != endPart; part = part + incPart)
+      int nParts = (endPart - startPart) * incPart;
 #pragma omp parallel for schedule(static)
-      for (int part = startPart; part != endPart; part = part + incPart) {
+      for (int i = 0; i < nParts; ++i) {
+        int part = startPart + i * incPart;
         int startRow = (!rev) ? mat->partPtr[part] : mat->partPtr[part + 1] - 1;
         int endRow = (!rev) ? mat->partPtr[part + 1] : mat->partPtr[part] - 1;
         int incRow = (!rev) ? 1 : -1;
@@ -225,8 +229,12 @@ void gs(densemat *b, sparsemat *mat, densemat *x, bool rev) {
       int endRow = (!rev) ? mat->colorPtr[color + 1] : mat->colorPtr[color] - 1;
       int incRow = (!rev) ? 1 : -1;
 
+      // 2026-12-28 DL: Rewritten so gcc builds compile. Before:
+      // for (int row = startRow; row != endRow; row = row + incRow)
+      int nRows = (endRow - startRow) * incRow;
 #pragma omp parallel for schedule(static)
-      for (int row = startRow; row != endRow; row = row + incRow) {
+      for (int i = 0; i < nRows; ++i) {
+        int row = startRow + i * incRow;
         GS_KERNEL_BODY();
       }
     }
@@ -304,8 +312,12 @@ void kacz(densemat *b, sparsemat *mat, densemat *x, bool rev) {
           (!rev) ? mat->colorPtr[color + 1] : mat->colorPtr[color] - 1;
       int incPart = (!rev) ? 1 : -1;
 
+      // 2026-12-28 DL: Rewritten so gcc builds compile. Before:
+      // for (int part = startPart; part != endPart; part = part + incPart)
+      int nParts = (endPart - startPart) * incPart;
 #pragma omp parallel for schedule(static)
-      for (int part = startPart; part != endPart; part = part + incPart) {
+      for (int i = 0; i < nParts; ++i) {
+        int part = startPart + i * incPart;
         int startRow = (!rev) ? mat->partPtr[part] : mat->partPtr[part + 1] - 1;
         int endRow = (!rev) ? mat->partPtr[part + 1] : mat->partPtr[part] - 1;
         int incRow = (!rev) ? 1 : -1;
@@ -325,8 +337,12 @@ void kacz(densemat *b, sparsemat *mat, densemat *x, bool rev) {
       int endRow = (!rev) ? mat->colorPtr[color + 1] : mat->colorPtr[color] - 1;
       int incRow = (!rev) ? 1 : -1;
 
+      // 2026-12-28 DL: Rewritten so gcc builds compile. Before:
+      // for (int row = startRow; row != endRow; row = row + incRow)
+      int nRows = (endRow - startRow) * incRow;
 #pragma omp parallel for schedule(static)
-      for (int row = startRow; row != endRow; row = row + incRow) {
+      for (int i = 0; i < nRows; ++i) {
+        int row = startRow + i * incRow;
         KACZ_KERNEL_BODY();
       }
     }
