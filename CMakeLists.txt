@@ -311,7 +311,7 @@ if (PERF_TEST_USE_SPMP)
         set(RACE_HAVE_SPMP 1)
         set(SPMP_CXX_FLAGS "${CMAKE_CXX_FLAGS} -std=c++0x")
         set_property(DIRECTORY PROPERTY EP_STEP_TARGETS build)
-        if ("${CMAKE_CXX_COMPILER_ID}" STREQUAL "Intel" OR "${CMAKE_CXX_COMPILER_ID}" STREQUAL "IntelLLVM")
+        if ("${CMAKE_CXX_COMPILER_ID}" STREQUAL "Intel")
             ExternalProject_Add(SpMP
                 PREFIX ${PROJECT_BINARY_DIR}/SpMP
                 URL https://github.com/christiealappatt/SpMP/archive/master.zip
@@ -321,7 +321,7 @@ if (PERF_TEST_USE_SPMP)
                 BUILD_IN_SOURCE 1
                 INSTALL_COMMAND ""
                 )
-        else() # GNU or Clang: Set CUSTOM_CXX variable in SpMP make
+        else() # GNU, Clang or IntelLLVM: Set CUSTOM_CXX variable in SpMP make
             ExternalProject_Add(SpMP
                 PREFIX ${PROJECT_BINARY_DIR}/SpMP
                 URL https://github.com/christiealappatt/SpMP/archive/master.zip
