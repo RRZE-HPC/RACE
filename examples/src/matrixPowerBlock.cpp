@@ -39,6 +39,12 @@ int main(const int argc, char * argv[])
         b = atoi(bsEnv);
     }
     printf("block size = %d\n", b);
+    const blockKernel* kernel = getBlockKernel(b);
+    if(!kernel)
+    {
+        printf("No compiled block kernel for block size %d\n", b);
+        return 1;
+    }
 
     sparsemat* mat = new sparsemat;
     printf("Reading matrix file\n");
@@ -104,7 +110,7 @@ int main(const int argc, char * argv[])
     START_TIMER(matPower_init);
     for(int iter=0; iter<10; ++iter)
     {
-        matPowerBlock(mat, power, xRACE);
+        matPowerBlock(mat, power, xRACE, kernel);
     }
     STOP_TIMER(matPower_init);
     double initTime = GET_TIMER(matPower_init);
@@ -139,7 +145,7 @@ int main(const int argc, char * argv[])
             for(int pow=0; pow<power; ++pow)
             {
                 densemat *x = xTRAD_perf->view(pow,pow);
-                plain_spmv_block(mat, x);
+                plain_spmv_block(mat, x, kernel);
             }
         }
         STOP_TIMER(spmvPower);
@@ -168,7 +174,7 @@ int main(const int argc, char * argv[])
     START_TIMER(matPower);
     for(int iter=0; iter<iterations; ++iter)
     {
-        matPowerBlock(mat, power, xRACE);
+        matPowerBlock(mat, power, xRACE, kernel);
     }
     STOP_TIMER(matPower);
 #ifdef LIKWID_PERFMON
@@ -193,7 +199,7 @@ int main(const int argc, char * argv[])
         //one BCSR + RACE power, mapped back: new node i holds old node finalPerm[i]
         xRACE->setVal(0);
         xRACE_0->setVal(initVal);
-        matPowerBlock(mat, power, xRACE);
+        matPowerBlock(mat, power, xRACE, kernel);
         densemat* xMapped = new densemat(NROWS, power+1);
         const int nnodes = mat->nrows;
 #pragma omp parallel for schedule(static)

@@ -408,10 +408,9 @@ bool sparsemat::convertToBCSR(int b_r)
 //entries the node rows do not store become explicit zeros. Call before doRCM(); RCM then reorders the node graph.
 bool sparsemat::convertToBlockNodes(int b)
 {
-    //b <= 8: BLOCK_ROWS_generic keeps the b row sums in tmp[8]
-    if(b < 1 || b > 8 || nrows % b != 0)
+    if(b < 1 || nrows % b != 0)
     {
-        printf("convertToBlockNodes: block size %d must be 1..8 and divide nrows = %d\n", b, nrows);
+        printf("convertToBlockNodes: block size %d must be positive and divide nrows = %d\n", b, nrows);
         return false;
     }
     if(block_size != 1)
