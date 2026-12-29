@@ -1,6 +1,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <algorithm>
+#include <string>
 #include <omp.h>
 #include "mmio.h"
 #include "time.h"
@@ -25,47 +26,17 @@ void capitalize(char* beg)
     }
 }
 
-int main(const int argc, char * argv[])
+//everything that depends on the power; the matrix is not changed
+void runPower(sparsemat* mat, int power, parser& param)
 {
-#ifdef LIKWID_PERFMON
-    LIKWID_MARKER_INIT;
-#endif
-
-    int err;
-    parser param;
-    if(!param.parse_arg(argc, argv))
-    {
-        printf("Error in reading parameters\n");
-    }
-    sparsemat* mat = new sparsemat;
-
-    printf("Reading matrix file\n");
-    if(!mat->readFile(param.mat_file))
-    {
-        printf("Error in reading sparse matrix file\n");
-    }
-
     int NROWS = mat->nrows;
-    int power = param.iter;
     printf("power = %d\n", power);
-
-    INIT_TIMER(pre_process);
-    START_TIMER(pre_process);
-    if(param.RCM_flag)
+    //with several powers (-i 1,2,4): one LIKWID region per power
+    std::string region = "MKL_power";
+    if(param.iter_vec.size() > 1)
     {
-        mat->doRCMPermute(); //Permute();
+        region += "_p" + std::to_string(power);
     }
-    STOP_TIMER(pre_process);
-    double pre_process_time = GET_TIMER(pre_process);
-    printf("Total pre-processing time = %f s\n", pre_process_time);
-
-
-    //mat->writeFile("after_RCM.mtx");
-    //mat->prepareForPower(power, param.cache_size, param.cores, param.smt, param.pin);
-    //mat->numaInit();
-
-    INFO_PRINT("Matrix statistics");
-    INFO_PRINT("Nrows = %d, NNZ = %d, NNZR = %f\n", NROWS, mat->nnz, mat->nnz/((double)NROWS));
 
     densemat *xTRAD;
     xTRAD=new densemat(NROWS,power+1);
@@ -105,7 +76,7 @@ int main(const int argc, char * argv[])
 #ifdef LIKWID_PERFMON
 #pragma omp parallel
         {
-            LIKWID_MARKER_START("MKL_power");
+            LIKWID_MARKER_START(region.c_str());
         }
 #endif
  
@@ -122,7 +93,7 @@ int main(const int argc, char * argv[])
 #ifdef LIKWID_PERFMON
 #pragma omp parallel
         {
-            LIKWID_MARKER_STOP("MKL_power");
+            LIKWID_MARKER_STOP(region.c_str());
         }
 #endif
  
@@ -131,8 +102,56 @@ int main(const int argc, char * argv[])
 
     printf("SpMV perf. = %f GFlop/s, time = %f s\n", flops/spmvPowerTime, spmvPowerTime);
 
-    delete mat;
     delete xTRAD;
+}
+
+int main(const int argc, char * argv[])
+{
+#ifdef LIKWID_PERFMON
+    LIKWID_MARKER_INIT;
+#endif
+
+    int err;
+    parser param;
+    if(!param.parse_arg(argc, argv))
+    {
+        printf("Error in reading parameters\n");
+    }
+    sparsemat* mat = new sparsemat;
+
+    printf("Reading matrix file\n");
+    if(!mat->readFile(param.mat_file))
+    {
+        printf("Error in reading sparse matrix file\n");
+    }
+
+    int NROWS = mat->nrows;
+
+    INIT_TIMER(pre_process);
+    START_TIMER(pre_process);
+    if(param.RCM_flag)
+    {
+        mat->doRCMPermute(); //Permute();
+    }
+    STOP_TIMER(pre_process);
+    double pre_process_time = GET_TIMER(pre_process);
+    printf("Total pre-processing time = %f s\n", pre_process_time);
+
+
+    //mat->writeFile("after_RCM.mtx");
+    //mat->prepareForPower(power, param.cache_size, param.cores, param.smt, param.pin);
+    //mat->numaInit();
+
+    INFO_PRINT("Matrix statistics");
+    INFO_PRINT("Nrows = %d, NNZ = %d, NNZR = %f\n", NROWS, mat->nnz, mat->nnz/((double)NROWS));
+
+    //the matrix is read once, then all powers are run (-i 1,2,4)
+    for(int power : param.iter_vec)
+    {
+        runPower(mat, power, param);
+    }
+
+    delete mat;
 
 #ifdef LIKWID_PERFMON
     LIKWID_MARKER_CLOSE;

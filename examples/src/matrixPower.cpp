@@ -11,6 +11,7 @@
 #include "densemat.h"
 #include "kernels.h"
 #include "timer.h"
+#include <string>
 #include <iostream>
 
 //#define VALIDATE_wo_PERM
@@ -103,33 +104,9 @@ void finalize_likwid()
 #endif
 }
 
-int main(const int argc, char * argv[])
+//everything that depends on the power; changes and deletes mat
+void runPower(sparsemat* mat, int power, parser& param, bool firstPower)
 {
-//    init_likwid();
-#ifdef LIKWID_PERFMON
-    /*
-    int curPID = getpid();
-    char *curPID_str;
-    asprintf(&curPID_str, "%d", curPID);
-    printf("Current PID = %s\n", curPID_str);
-    setenv("LIKWID_PERF_PID", curPID_str, 1);
-    */
-    LIKWID_MARKER_INIT;
-#endif
-    int err;
-    parser param;
-    if(!param.parse_arg(argc, argv))
-    {
-        printf("Error in reading parameters\n");
-    }
-    sparsemat* mat = new sparsemat;
-
-    printf("Reading matrix file\n");
-    if(!mat->readFile(param.mat_file))
-    {
-        printf("Error in reading sparse matrix file\n");
-    }
-
     int NROWS = mat->nrows;
     bool randInit = false;
     double initVal = 1/(double)NROWS;
@@ -139,8 +116,14 @@ int main(const int argc, char * argv[])
         xRAND = new densemat(NROWS);
         xRAND->setRand();
     }
-    int power = param.iter;
     printf("power = %d\n", power);
+    //with several powers (-i 1,2,4): one LIKWID region per power, and plain SpMV, which does not depend on the
+    //power, is only measured with the first one
+    std::string region = "RACE_power";
+    if(param.iter_vec.size() > 1)
+    {
+        region += "_p" + std::to_string(power);
+    }
 
     densemat* xTRAD = NULL;
 #ifdef VALIDATE_wo_PERM
@@ -264,8 +247,10 @@ int main(const int argc, char * argv[])
 
     double flops = 2.0*power*iterations*(double)mat->nnz*1e-9;
 
-    if(param.validate)
+    if(param.validate && firstPower)
     {
+        //several powers: about as many SpMVs in total as iterations, for any power
+        const int plainIters = (param.iter_vec.size() > 1) ? std::max(1, iterations/power) : iterations;
         densemat* xTRAD_perf=new densemat(NROWS, power+1);
 #ifndef VALIDATE_wo_PERM
         xTRAD=xTRAD_perf;
@@ -290,7 +275,7 @@ int main(const int argc, char * argv[])
 #endif
         START_TIMER(spmvPower);
         //now calculate xTRAD in traditional way
-        for(int iter=0; iter<iterations; ++iter)
+        for(int iter=0; iter<plainIters; ++iter)
         {
             for(int pow=0; pow<power; ++pow)
             {
@@ -306,13 +291,34 @@ int main(const int argc, char * argv[])
         }
 #endif
         double spmvPowerTime = GET_TIMER(spmvPower);
-        printf("SpMV power perf. = %f GFlop/s, time = %f\n", flops/spmvPowerTime, spmvPowerTime);
+        printf("SpMV power perf. = %f GFlop/s, time = %f\n", flops*plainIters/iterations/spmvPowerTime, spmvPowerTime);
 #ifdef VALIDATE_wo_PERM
         delete xTRAD_perf;
 #endif
         //sleep before going to benchmark
         sleep(1);
     }
+#ifndef VALIDATE_wo_PERM
+    else if(param.validate)
+    {
+        //later powers: only the reference for the validation
+        xTRAD = new densemat(NROWS, power+1);
+        densemat* xTRAD_0 = xTRAD->view(0,0);
+        if(randInit)
+        {
+            xTRAD_0->copyVal(xRAND);
+        }
+        else
+        {
+            xTRAD_0->setVal(initVal);
+        }
+        for(int pow=0; pow<power; ++pow)
+        {
+            densemat *x = xTRAD->view(pow,pow);
+            plain_spmv(mat, x);
+        }
+    }
+#endif
 
     xRACE->setVal(0);
     if(randInit)
@@ -328,7 +334,7 @@ int main(const int argc, char * argv[])
 #ifdef LIKWID_PERFMON
 #pragma omp parallel
     {
-        LIKWID_MARKER_START("RACE_power");
+        LIKWID_MARKER_START(region.c_str());
     }
 #endif
     START_TIMER(matPower);
@@ -346,7 +352,7 @@ int main(const int argc, char * argv[])
 #ifdef LIKWID_PERFMON
 #pragma omp parallel
     {
-        LIKWID_MARKER_STOP("RACE_power");
+        LIKWID_MARKER_STOP(region.c_str());
     }
 #endif
     double RACEPowerTime = GET_TIMER(matPower);
@@ -413,6 +419,49 @@ int main(const int argc, char * argv[])
     if(randInit)
     {
         delete xRAND;
+    }
+}
+
+int main(const int argc, char * argv[])
+{
+//    init_likwid();
+#ifdef LIKWID_PERFMON
+    /*
+    int curPID = getpid();
+    char *curPID_str;
+    asprintf(&curPID_str, "%d", curPID);
+    printf("Current PID = %s\n", curPID_str);
+    setenv("LIKWID_PERF_PID", curPID_str, 1);
+    */
+    LIKWID_MARKER_INIT;
+#endif
+    int err;
+    parser param;
+    if(!param.parse_arg(argc, argv))
+    {
+        printf("Error in reading parameters\n");
+    }
+    sparsemat* mat = new sparsemat;
+
+    printf("Reading matrix file\n");
+    if(!mat->readFile(param.mat_file))
+    {
+        printf("Error in reading sparse matrix file\n");
+    }
+
+    //the matrix is read once, then all powers are run (-i 1,2,4). RACE permutes the matrix, so every power but
+    //the last one works on a copy
+    const int numPowers = param.iter_vec.size();
+    for(int i=0; i<numPowers; ++i)
+    {
+        sparsemat* powerMat = mat;
+        if(i < numPowers-1)
+        {
+            powerMat = new sparsemat;
+            powerMat->basicDeepCopy(mat);
+            powerMat->symm_hint = mat->symm_hint; //not copied by basicDeepCopy
+        }
+        runPower(powerMat, param.iter_vec[i], param, i==0);
     }
 #ifdef LIKWID_PERFMON
     LIKWID_MARKER_CLOSE;

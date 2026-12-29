@@ -5,6 +5,7 @@
 //blocks not counted), so they compare directly with mtxPower on the same file. "SpMV power perf." = plain BCSR
 //SpMV, "RACE power perf." = BCSR + RACE, so the RACE/SpMV ratio of this binary is BCSR + RACE vs BCSR SpMV.
 //Validation compares A^p x against point CRS SpMV in the original numbering.
+//Several powers in one run: -i 1,2,4 reads the matrix once.
 //Environment: MTXPOWER_BLOCK_SIZE (default 3), MTXPOWER_ITERS (as mtxPower).
 #include <stdio.h>
 #include <stdlib.h>
@@ -21,42 +22,21 @@
 #include "kernels.h"
 #include "timer.h"
 #include <algorithm>
+#include <string>
 
-int main(const int argc, char * argv[])
+//everything that depends on the power; changes and deletes mat
+bool runPower(sparsemat* mat, int b, const blockKernel* kernel, int power, parser& param, bool firstPower)
 {
-#ifdef LIKWID_PERFMON
-    LIKWID_MARKER_INIT;
-#endif
-    parser param;
-    if(!param.parse_arg(argc, argv))
-    {
-        printf("Error in reading parameters\n");
-    }
-    int b = 3;
-    const char* bsEnv = getenv("MTXPOWER_BLOCK_SIZE");
-    if(bsEnv && atoi(bsEnv) > 0)
-    {
-        b = atoi(bsEnv);
-    }
-    printf("block size = %d\n", b);
-    const blockKernel* kernel = getBlockKernel(b);
-    if(!kernel)
-    {
-        printf("No compiled block kernel for block size %d\n", b);
-        return 1;
-    }
-
-    sparsemat* mat = new sparsemat;
-    printf("Reading matrix file\n");
-    if(!mat->readFile(param.mat_file))
-    {
-        printf("Error in reading sparse matrix file\n");
-        return 1;
-    }
     const int NROWS = mat->nrows;   //point rows
     const double initVal = 1/(double)NROWS;
-    int power = param.iter;
     printf("power = %d\n", power);
+    //with several powers (-i 1,2,4): one LIKWID region per power, and plain SpMV, which does not depend on the
+    //power, is only measured with the first one
+    std::string region = "RACE_power";
+    if(param.iter_vec.size() > 1)
+    {
+        region += "_p" + std::to_string(power);
+    }
 
     //point copy in the original numbering, for the validation only
     sparsemat* pmat = NULL;
@@ -72,7 +52,7 @@ int main(const int argc, char * argv[])
     if(!mat->convertToBlockNodes(b))
     {
         printf("Error in BCSR conversion\n");
-        return 1;
+        return false;
     }
     if(param.RCM_flag)
     {
@@ -126,8 +106,10 @@ int main(const int argc, char * argv[])
     const double flops = 2.0*power*iterations*(double)mat->pointNnz*1e-9;
     printf("BCSR flops incl. explicit zeros = %f x useful\n", (double)b*b*mat->nnz/(double)mat->pointNnz);
 
-    if(param.validate)
+    if(param.validate && firstPower)
     {
+        //several powers: about as many SpMVs in total as iterations, for any power
+        const int plainIters = (param.iter_vec.size() > 1) ? std::max(1, iterations/power) : iterations;
         //baseline: plain BCSR SpMV, one power after the other, same (RACE-permuted) block matrix
         densemat* xTRAD_perf = new densemat(NROWS, power+1);
         densemat* xTRAD_0 = xTRAD_perf->view(0,0);
@@ -140,7 +122,7 @@ int main(const int argc, char * argv[])
         }
 #endif
         START_TIMER(spmvPower);
-        for(int iter=0; iter<iterations; ++iter)
+        for(int iter=0; iter<plainIters; ++iter)
         {
             for(int pow=0; pow<power; ++pow)
             {
@@ -156,7 +138,7 @@ int main(const int argc, char * argv[])
         }
 #endif
         double spmvPowerTime = GET_TIMER(spmvPower);
-        printf("SpMV power perf. = %f GFlop/s, time = %f\n", flops/spmvPowerTime, spmvPowerTime);
+        printf("SpMV power perf. = %f GFlop/s, time = %f\n", flops*plainIters/iterations/spmvPowerTime, spmvPowerTime);
         delete xTRAD_perf;
         sleep(1);
     }
@@ -168,7 +150,7 @@ int main(const int argc, char * argv[])
 #ifdef LIKWID_PERFMON
 #pragma omp parallel
     {
-        LIKWID_MARKER_START("RACE_power");
+        LIKWID_MARKER_START(region.c_str());
     }
 #endif
     START_TIMER(matPower);
@@ -180,7 +162,7 @@ int main(const int argc, char * argv[])
 #ifdef LIKWID_PERFMON
 #pragma omp parallel
     {
-        LIKWID_MARKER_STOP("RACE_power");
+        LIKWID_MARKER_STOP(region.c_str());
     }
 #endif
     double RACEPowerTime = GET_TIMER(matPower);
@@ -249,6 +231,57 @@ int main(const int argc, char * argv[])
 
     delete mat;
     delete xRACE;
+    return true;
+}
+
+int main(const int argc, char * argv[])
+{
+#ifdef LIKWID_PERFMON
+    LIKWID_MARKER_INIT;
+#endif
+    parser param;
+    if(!param.parse_arg(argc, argv))
+    {
+        printf("Error in reading parameters\n");
+    }
+    int b = 3;
+    const char* bsEnv = getenv("MTXPOWER_BLOCK_SIZE");
+    if(bsEnv && atoi(bsEnv) > 0)
+    {
+        b = atoi(bsEnv);
+    }
+    printf("block size = %d\n", b);
+    const blockKernel* kernel = getBlockKernel(b);
+    if(!kernel)
+    {
+        printf("No compiled block kernel for block size %d\n", b);
+        return 1;
+    }
+
+    sparsemat* mat = new sparsemat;
+    printf("Reading matrix file\n");
+    if(!mat->readFile(param.mat_file))
+    {
+        printf("Error in reading sparse matrix file\n");
+        return 1;
+    }
+    //the matrix is read once, then all powers are run (-i 1,2,4). RACE permutes the matrix, so every power but
+    //the last one works on a copy
+    const int numPowers = param.iter_vec.size();
+    for(int i=0; i<numPowers; ++i)
+    {
+        sparsemat* powerMat = mat;
+        if(i < numPowers-1)
+        {
+            powerMat = new sparsemat;
+            powerMat->basicDeepCopy(mat);
+            powerMat->symm_hint = mat->symm_hint; //not copied by basicDeepCopy
+        }
+        if(!runPower(powerMat, b, kernel, param.iter_vec[i], param, i==0))
+        {
+            return 1;
+        }
+    }
 #ifdef LIKWID_PERFMON
     LIKWID_MARKER_CLOSE;
 #endif

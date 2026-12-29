@@ -14,12 +14,12 @@ my_option::my_option()
 {
 }
 
-parser::parser():mat_file(NULL), iter(-1), cores(1), smt(1), cache_size(2), pin(FILL), validate(false), tol(1e-4), convTol(1e-16), RCM_flag(false), colorType("RACE"), prgname("a.out"), convFile(NULL), numOptions(13)
+parser::parser():mat_file(NULL), iter(-1), iter_vec(1,-1), cores(1), smt(1), cache_size(2), pin(FILL), validate(false), tol(1e-4), convTol(1e-16), RCM_flag(false), colorType("RACE"), prgname("a.out"), convFile(NULL), numOptions(13)
 {
     long_options = new my_option[numOptions+1];
 
     long_options[0] = {"matrix",  required_argument, 0,  'm', "Matrix File in MatrixMarket Format"};
-    long_options[1] = {"iter",    required_argument, 0,  'i', "Iterations to be carried out in the case of coloring. In case of MPK the power value." };
+    long_options[1] = {"iter",    required_argument, 0,  'i', "Iterations to be carried out in the case of coloring. In case of MPK the power value, or a comma-separated list of powers (e.g. 1,2,4)." };
     long_options[2] = {"cores",   required_argument, 0,  'c', "Number of cores to be used" };
     long_options[3] = {"smt",     required_argument, 0,  't', "Number of threads per core to be used (recommended 1)" };
     long_options[4] = {"cache_size",     required_argument, 0,  's', "Size of cache for blocking (in MB)" };
