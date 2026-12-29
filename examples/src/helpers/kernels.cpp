@@ -802,6 +802,7 @@ void matPowerBCSR(sparsemat *A, int power, densemat *x) {
 template <int B>
 inline void BLOCK_ROWS(sparsemat *mat, const double *xin, double *xout,
                        int start, int end) {
+  const size_t BB = B * B; // 64-bit: BB * idx can exceed 2^31
   for (int row = start; row < end; ++row) {
     double tmp[B];
 #pragma unroll
@@ -809,8 +810,8 @@ inline void BLOCK_ROWS(sparsemat *mat, const double *xin, double *xout,
       tmp[r] = 0;
     }
     for (int idx = mat->rowPtr[row]; idx < mat->rowPtr[row + 1]; ++idx) {
-      const double *a = mat->val + (size_t)B * B * idx;
-      const double *xb = xin + (size_t)B * mat->col[idx];
+      const double *a = mat->val + BB * idx;
+      const double *xb = xin + B * mat->col[idx];
 #pragma unroll
       for (int r = 0; r < B; ++r) {
 #pragma unroll
@@ -821,7 +822,7 @@ inline void BLOCK_ROWS(sparsemat *mat, const double *xin, double *xout,
     }
 #pragma unroll
     for (int r = 0; r < B; ++r) {
-      xout[(size_t)B * row + r] = tmp[r];
+      xout[B * row + r] = tmp[r];
     }
   }
 }
