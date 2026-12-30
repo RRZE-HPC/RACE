@@ -565,7 +565,15 @@ sparse_matrix_t *mkl_ie_setup(sparsemat *mat, int niter, bool symm) {
   struct matrix_descr descr;
 
   sparse_status_t status;
-  if (!symm) {
+  if (!symm && mat->block_size > 1) {
+    // block matrix (convertToBlockNodes): nrows and col count blocks, values
+    // are row-major inside a block
+    status = mkl_sparse_d_create_bsr(
+        A_mkl, SPARSE_INDEX_BASE_ZERO, SPARSE_LAYOUT_ROW_MAJOR, nrows, nrows,
+        mat->block_size, &(((int *)mat->rowPtr)[0]),
+        &(((int *)mat->rowPtr)[1]), ((int *)mat->col), ((double *)mat->val));
+    descr.type = SPARSE_MATRIX_TYPE_GENERAL;
+  } else if (!symm) {
     status = mkl_sparse_d_create_csr(
         A_mkl, SPARSE_INDEX_BASE_ZERO, nrows, nrows, &(((int *)mat->rowPtr)[0]),
         &(((int *)mat->rowPtr)[1]), ((int *)mat->col), ((double *)mat->val));
@@ -799,9 +807,65 @@ void matPowerBCSR(sparsemat *A, int power, densemat *x) {
 // BCSR kernels: mat->nrows = node rows, mat->col = block columns, mat->val =
 // row-major B x B blocks; x holds point vectors (B*nrows values per power).
 // B is a template parameter so the B row sums stay in registers.
+// One running sum per row and block column, added up at the end of the row, so
+// an FMA does not wait for the other columns of its block.
 template <int B>
 inline void BLOCK_ROWS(sparsemat *mat, const double *xin, double *xout,
                        int start, int end) {
+  const size_t BB = B * B; // 64-bit: BB * idx can exceed 2^31
+#ifdef __clang__ // icpx, clang: a row of 3 or 7 plus one value times zero fills whole vectors
+  const int W = (B % 4 == 3) ? B + 1 : B;
+#else // g++ is faster without the extra value
+  const int W = B;
+#endif
+  for (int row = start; row < end; ++row) {
+    double sum[B][W] = {};
+    for (int idx = mat->rowPtr[row]; idx < mat->rowPtr[row + 1]; ++idx) {
+      const double *a = mat->val + BB * idx;
+      const double *x = xin + (size_t)B * mat->col[idx];
+      const double *xlast = x;
+
+      double x0[W], x1[W]; // 3x3: x0 = {x[0] x[1] x[2] 0}, x1 = {0 x[0] x[1] x[2]}
+      if (W != B) {
+        x0[W - 1] = 0;
+        x1[0] = 0;
+#pragma clang loop unroll(full)
+        for (int c = 0; c < B; ++c) {
+          x0[c] = x[c];
+          x1[c + W - B] = x[c];
+        }
+        x = x0;
+        xlast = x1;
+      }
+
+#pragma clang loop unroll(full)
+      for (int r = 0; r < B - 1; ++r) {
+#pragma omp simd
+        for (int c = 0; c < W; ++c) {
+          sum[r][c] += a[r * B + c] * x[c];
+        }
+      }
+      // last row: the last W values of the block, never reads past its end
+#pragma omp simd
+      for (int c = 0; c < W; ++c) {
+        sum[B - 1][c] += a[BB - W + c] * xlast[c];
+      }
+    }
+    for (int r = 0; r < B; ++r) {
+      double total = 0;
+      for (int c = 0; c < W; ++c) {
+        total += sum[r][c];
+      }
+      xout[B * row + r] = total;
+    }
+  }
+}
+
+// The old, slower kernel, kept for comparison: one running sum per row, so every
+// FMA waits for the previous column of its block. Same result as BLOCK_ROWS.
+template <int B>
+inline void BLOCK_ROWS_OLD(sparsemat *mat, const double *xin, double *xout,
+                           int start, int end) {
   const size_t BB = B * B; // 64-bit: BB * idx can exceed 2^31
   for (int row = start; row < end; ++row) {
     double tmp[B];
