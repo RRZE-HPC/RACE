@@ -1,4 +1,7 @@
 #include <stdio.h>
+#include <stdlib.h>
+#include <algorithm>
+#include <string>
 #include <omp.h>
 #include "mmio.h"
 #include "time.h"
@@ -21,6 +24,87 @@ void capitalize(char* beg)
         beg[i] = toupper(beg[i]);
         ++i;
     }
+}
+
+//everything that depends on the power; the matrix is not changed
+void runPower(sparsemat* mat, int power, parser& param)
+{
+    int NROWS = mat->nrows;
+    printf("power = %d\n", power);
+    //with several powers (-i 1,2,4): one LIKWID region per power
+    std::string region = "Trad_power";
+    if(param.iter_vec.size() > 1)
+    {
+        region += "_p" + std::to_string(power);
+    }
+
+    densemat *xTRAD;
+    xTRAD=new densemat(NROWS,power+1);
+    densemat* xTRAD_0 = xTRAD->view(0,0);
+
+    double initVal = 1/(double)NROWS;
+    xTRAD_0->setVal(initVal);
+
+    //determine iterations
+    INIT_TIMER(matPower_init);
+    START_TIMER(matPower_init);
+    for(int iter=0; iter<10; ++iter)
+    {
+        for(int pow=0; pow<power; ++pow)
+        {
+            plain_spmv(mat, xTRAD);
+        }
+    }
+    STOP_TIMER(matPower_init);
+    double initTime = GET_TIMER(matPower_init);
+    int iterations = std::max(1, (int) (1.2*10/initTime));
+    //int iterations = 1; //for correctness checking
+    //MTXPOWER_ITERS: fixed iteration count (as mtxPower), instead of ~1.2 s
+    const char* fixedIters = getenv("MTXPOWER_ITERS");
+    if(fixedIters && atoi(fixedIters) > 0)
+    {
+        iterations = atoi(fixedIters);
+    }
+    printf("Num iterations =  %d\n", iterations);
+
+
+    //sleep before going to benchmark
+    sleep(1);
+    xTRAD_0->setVal(initVal);
+    //xTRAD->setRand();
+
+    INIT_TIMER(spmv);
+
+#ifdef LIKWID_PERFMON
+#pragma omp parallel
+        {
+            LIKWID_MARKER_START(region.c_str());
+        }
+#endif
+ 
+    START_TIMER(spmv);
+    for(int iter=0; iter<iterations; ++iter)
+    {
+        for(int pow=0; pow<power; ++pow)
+        {
+            densemat *x = xTRAD->view(pow,pow);
+            plain_spmv(mat,x);
+        }
+    }
+    STOP_TIMER(spmv);
+#ifdef LIKWID_PERFMON
+#pragma omp parallel
+        {
+            LIKWID_MARKER_STOP(region.c_str());
+        }
+#endif
+ 
+    double spmvPowerTime = GET_TIMER(spmv);
+    double flops = 2.0*iterations*power*(double)mat->nnz*1e-9;
+
+    printf("SpMV perf. = %f GFlop/s, time = %f s\n", flops/spmvPowerTime, spmvPowerTime);
+
+    delete xTRAD;
 }
 
 int main(const int argc, char * argv[])
@@ -52,8 +136,6 @@ int main(const int argc, char * argv[])
     }
 
     int NROWS = mat->nrows;
-    int power = param.iter;
-    printf("power = %d\n", power);
 
     INIT_TIMER(pre_process);
     START_TIMER(pre_process);
@@ -73,68 +155,13 @@ int main(const int argc, char * argv[])
     INFO_PRINT("Matrix statistics");
     INFO_PRINT("Nrows = %d, NNZ = %d, NNZR = %f\n", NROWS, mat->nnz, mat->nnz/((double)NROWS));
 
-    densemat *xTRAD;
-    xTRAD=new densemat(NROWS,power+1);
-    densemat* xTRAD_0 = xTRAD->view(0,0);
-
-    double initVal = 1/(double)NROWS;
-    xTRAD_0->setVal(initVal);
-
-    //determine iterations
-    INIT_TIMER(matPower_init);
-    START_TIMER(matPower_init);
-    for(int iter=0; iter<10; ++iter)
+    //the matrix is read once, then all powers are run (-i 1,2,4)
+    for(int power : param.iter_vec)
     {
-        for(int pow=0; pow<power; ++pow)
-        {
-            plain_spmv(mat, xTRAD);
-        }
+        runPower(mat, power, param);
     }
-    STOP_TIMER(matPower_init);
-    double initTime = GET_TIMER(matPower_init);
-    int iterations = std::max(1, (int) (1.2*10/initTime));
-    //int iterations = 1; //for correctness checking
-    printf("Num iterations =  %d\n", iterations);
-
-
-    //sleep before going to benchmark
-    sleep(1);
-    xTRAD_0->setVal(initVal);
-    //xTRAD->setRand();
-
-    INIT_TIMER(spmv);
-
-#ifdef LIKWID_PERFMON
-#pragma omp parallel
-        {
-            LIKWID_MARKER_START("Trad_power");
-        }
-#endif
- 
-    START_TIMER(spmv);
-    for(int iter=0; iter<iterations; ++iter)
-    {
-        for(int pow=0; pow<power; ++pow)
-        {
-            densemat *x = xTRAD->view(pow,pow);
-            plain_spmv(mat,x);
-        }
-    }
-    STOP_TIMER(spmv);
-#ifdef LIKWID_PERFMON
-#pragma omp parallel
-        {
-            LIKWID_MARKER_STOP("Trad_power");
-        }
-#endif
- 
-    double spmvPowerTime = GET_TIMER(spmv);
-    double flops = 2.0*iterations*power*(double)mat->nnz*1e-9;
-
-    printf("SpMV perf. = %f GFlop/s, time = %f s\n", flops/spmvPowerTime, spmvPowerTime);
 
     delete mat;
-    delete xTRAD;
 
 #ifdef LIKWID_PERFMON
     LIKWID_MARKER_CLOSE;
